@@ -83,7 +83,7 @@ frame. The bits are:
 | ---: | ---: | --- |
 | 0 | `$01` | A / X key |
 | 1 | `$02` | B / Z key |
-| 2 | `$04` | Select / Right Shift |
+| 2 | `$04` | Select / Right Shift or `R` |
 | 3 | `$08` | Start / Enter |
 | 4 | `$10` | Up |
 | 5 | `$20` | Down |

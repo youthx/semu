@@ -40,7 +40,7 @@ the interactive emulator; `--run=N` executes without opening a window.
 | --- | --- |
 | `Space` | Run or pause the CPU |
 | `S` | Execute one instruction |
-| `R` | Reset the program |
+| `F5` | Reset the program |
 | `M` | Switch between CPU and memory views |
 | `L` | Switch between tabbed and split layouts |
 | `F` | Give keyboard focus to the emulated screen |

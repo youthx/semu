@@ -6,11 +6,11 @@ import string
 
 import asm6502
 import processor
-from graphics import gfx_blit, gfx_blit_memory, gfx_frame, gfx_init, gfx_poll, gfx_shutdown, input_state
+from graphics import gfx_blit, gfx_blit64, gfx_blit_memory, gfx_frame, gfx_init, gfx_poll, gfx_shutdown, input_state, gfx_take_frame
 from graphics import ACTION_FASTER, ACTION_QUIT, ACTION_RESET, ACTION_SLOWER, ACTION_STEP, ACTION_TOGGLE_RUN
 from graphics import STATE_READY, STATE_ERROR, STATE_HALTED, STATE_PAUSED, STATE_RUNNING, STATE_ENDED
-from graphics import gfx_set_memory_view, gfx_get_debug_tab
-from vm import PROGRAM_START, VM
+from graphics import gfx_set_memory_view, gfx_get_debug_tab, gfx_mem_visible
+from vm import PROGRAM_START, VM, storage_flush
 
 # Where the host keyboard is published for the CPU to read. The NES uses $4016
 # for controller 1, so programs written for that port work unchanged.
@@ -20,10 +20,6 @@ const MEMORY_SIZE: i64 = 65536
 const HEX_DIGITS: str = "0123456789ABCDEF"
 
 const VERSION: str = "0.1.0"
-const SEMU_LOGO: str = """
-S E M U
-6502 Emulator
-"""
 
 # Video memory: 128x128 pixels, one RGB332 byte per pixel, at $4000-$7FFF.
 const SCREEN_W: i64 = 128
@@ -37,6 +33,12 @@ const MIN_SPEED: i64 = 250
 const MAX_SPEED: i64 = 250000
 const DEFAULT_SPEED: i64 = 12000
 
+# A program that asks for frame-synced presentation may need several frames of
+# CPU time to finish one picture (a full-screen repaint is expensive). The host
+# keeps running until that picture is done, up to this many speed slices, so a
+# long drawing job does not have to be shown half finished.
+const CATCHUP_SLICES: i64 = 16
+
 static vm: VM = VM(MEMORY_SIZE)
 static logger: log.Logger = log.get_logger("semu")
 
@@ -47,6 +49,11 @@ static program_start: i64 = 0
 static program_end: i64 = 0
 static program_ended: bool = False
 
+# True once the running program has used the frame-sync port. From then on the
+# host presents only at those points, so it never captures a frame halfway
+# through being drawn (which is what makes sprites and full-screen repaints
+# flicker).
+static frame_synced: bool = False
 
 def hex_byte(value: i64) -> str:
     return HEX_DIGITS[(value >> 4) & 0x0F] + HEX_DIGITS[value & 0x0F]
@@ -61,7 +68,6 @@ def newline() -> str:
 
 
 def print_logo() -> void:
-    print(SEMU_LOGO)
     print(f"SEMU v{VERSION}  --  6502 Emulator")
     print("")
 
@@ -87,7 +93,6 @@ def print_help() -> void:
     print("  --dump-cpu                 Show opcode table and coverage")
     print("")
     print("EXAMPLES")
-    print("  semu                       Interactive demo")
     print("  semu game.s                Assemble and run game.s")
     print("  semu game.s --org=$8000    Run at custom origin")
     print("  semu game.s --check        Check syntax only")
@@ -274,9 +279,23 @@ def load_path(path: str, origin: i64) -> bool:
             image = bytes.from_hex(text)
         else:
             image = bytes.from_str(text)
+        available = MEMORY_SIZE - origin
+        if available <= 0:
+            logger.error(f"load address ${hex_word(origin)} is outside the 64 KiB address space")
+            return False
+        if len(image) > available:
+            logger.info(f"image is {len(image)} bytes; loading first {available} bytes into the 64 KiB address space")
+            bounded: list[byte] = bytes.zeros(available)
+            copy_count = 0
+            while copy_count < available:
+                bounded[copy_count] = image[copy_count]
+                copy_count += 1
+            image = bounded
         logger.info(f"loaded {len(image)} bytes from {path} at ${hex_word(origin)}")
         program_start = origin
         program_end = origin + len(image)
+        if program_end > MEMORY_SIZE:
+            program_end = MEMORY_SIZE
         program_ended = False
         vm.load(image, origin)
         return True
@@ -286,6 +305,7 @@ def load_path(path: str, origin: i64) -> bool:
 
 def load_program(argv: list[str]) -> bool:
     program_ended = False
+    frame_synced = False
     vm.reset(PROGRAM_START)
     clear_screen()
     path = program_path(argv)
@@ -328,13 +348,17 @@ def run_headless(argv: list[str], limit: i64) -> i32:
     peek = option_value(argv, "--peek=")
     if len(peek) > 0:
         peek_memory(peek)
+    storage_flush()
     return 0
 
 
 # --peek=0x4000:64 dumps memory as hex, so a windowless run can be inspected.
 def peek_memory(spec: str) -> void:
     colon = string.find(spec, ":")
-    address = parse_address(spec)
+    address_text = spec
+    if colon >= 0:
+        address_text = spec[:colon]
+    address = parse_address(address_text)
     count = 64
     if colon >= 0:
         count = parse_address(spec[colon + 1:])
@@ -530,9 +554,18 @@ def main(argv: list[str]) -> i32:
         # Publish the host keyboard on the controller port the CPU reads.
         vm.write(INPUT_PORT, input_state() as byte)
 
+        # Whether this pass has a picture worth showing. A program that uses the
+        # frame-sync port decides that itself: until it says a frame is
+        # finished, keep executing instead of presenting a half-drawn screen.
+        show_frame = True
+
         if not paused:
+            allowance = speed
+            if frame_synced:
+                allowance = speed * CATCHUP_SLICES
             used = 0
-            while used < speed and vm.is_running():
+            frame_ready = False
+            while used < allowance and vm.is_running():
                 if not in_program():
                     # Ran past the last byte of the image: stop cleanly.
                     program_ended = True
@@ -544,26 +577,36 @@ def main(argv: list[str]) -> i32:
                     paused = True
                     break
                 used += vm.cycles - before
+                if gfx_take_frame() == 1:
+                    frame_synced = True
+                    frame_ready = True
+                    break
             if not failed:
-                blit_screen()
+                if frame_synced and not frame_ready and vm.is_running():
+                    # Caught mid-picture: run on until the program finishes it.
+                    show_frame = False
+                else:
+                    blit_screen()
 
-        state = STATE_READY
-        if failed:
-            state = STATE_ERROR
-        elif program_ended:
-            state = STATE_ENDED
-        elif not vm.is_running():
-            state = STATE_HALTED
-        elif paused:
-            state = STATE_PAUSED
-        else:
-            state = STATE_RUNNING
+        if show_frame:
+            state = STATE_READY
+            if failed:
+                state = STATE_ERROR
+            elif program_ended:
+                state = STATE_ENDED
+            elif not vm.is_running():
+                state = STATE_HALTED
+            elif paused:
+                state = STATE_PAUSED
+            else:
+                state = STATE_RUNNING
 
-        # Always update memory buffer so it's ready when viewer is toggled
-        blit_memory()
+            # Only blit memory when the viewer panel is visible
+            if gfx_mem_visible() == 1:
+                blit_memory()
 
-        gfx_frame(vm.A, vm.X, vm.Y, vm.SP, vm.pc, vm.P, vm.cycles, speed, state)
+            gfx_frame(vm.A, vm.X, vm.Y, vm.SP, vm.pc, vm.P, vm.cycles, speed, state)
 
     gfx_shutdown()
+    storage_flush()
     return 0
-

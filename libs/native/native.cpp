@@ -171,6 +171,11 @@ static int64_t storage_busy_cycles = 0;
 static bool storage_initialized = false;
 static char storage_path_buffer[512];
 
+// Frame-sync port. A program writes here after it has finished painting a
+// frame; the host then copies the framebuffer and presents exactly once, so a
+// half-drawn picture is never shown. Cleared by semu_gfx_take_frame().
+static bool storage_frame_request = false;
+
 static const char* storage_path(const char* name) {
   char executable[512];
   const uint32_t length = GetModuleFileNameA(nullptr, executable, sizeof(executable));
@@ -305,7 +310,20 @@ extern "C" int64_t semu_storage_write(int64_t address, int64_t value) {
   if (a == 0x5E04) { storage_block_hi = v; return 1; }
   if (a >= 0x5F00 && a <= 0x5FFF) { storage_block[a - 0x5F00] = v; return 1; }
   if (a == 0x5E00) {
-    storage_command = v;
+  // Frame-sync port: any write asks for the current picture to be presented.
+  if (a == 0xE000) {
+    storage_frame_request = true;
+    return 1;
+  }
+  return 0;
+}
+
+// Returns 1 once per frame request and clears it, so the host presents one
+// frame per completed picture instead of one per slice of emulated time.
+extern "C" int64_t semu_gfx_take_frame(void) {
+  const int64_t pending = storage_frame_request ? 1 : 0;
+  storage_frame_request = false;
+  return pendinge_command = v;
     storage_status = 0x02;
     storage_busy_cycles = v == 0x02 ? 4000 : 2000;
     return 1;
@@ -858,7 +876,6 @@ extern "C" int64_t semu_gfx_poll(void) {
         case SDL_SCANCODE_F10:
           action = ACTION_STEP;
           break;
-        case SDL_SCANCODE_R:
         case SDL_SCANCODE_F5:
           action = ACTION_RESET;
           break;
@@ -975,6 +992,10 @@ extern "C" int64_t semu_input_state(void) {
   if (keys[SDL_SCANCODE_Z]) mask |= 0x02;
   if (cpu_input && keys[SDL_SCANCODE_J]) mask |= 0x02;
   if (keys[SDL_SCANCODE_RSHIFT]) mask |= 0x04;
+  // R is the game-facing Select button. It is sampled whether or not the
+  // screen holds focus, so a program can offer a restart key without making
+  // the player click the viewport first.
+  if (keys[SDL_SCANCODE_R]) mask |= 0x04;
   if (keys[SDL_SCANCODE_RETURN]) mask |= 0x08;
   if (keys[SDL_SCANCODE_UP]) mask |= 0x10;
   if (cpu_input && keys[SDL_SCANCODE_W]) mask |= 0x10;
@@ -1066,6 +1087,10 @@ static Sere_Object* boxed_mem_visible(Sere_Object* const* args, int32_t nargs) {
   return Sere_Long_FromI64(semu_gfx_mem_visible());
 }
 
+static Sere_Object* boxed_take_frame(Sere_Object* const* args, int32_t nargs) {
+  return Sere_Long_FromI64(semu_gfx_take_frame());
+}
+
 static Sere_Object* boxed_get_debug_tab(Sere_Object* const* args, int32_t nargs) {
   return Sere_Long_FromI64(semu_gfx_get_debug_tab());
 }
@@ -1096,6 +1121,7 @@ extern "C" void sere_mod_init(void) {
   Sere_DefineFunction("semu_gfx_blit64", boxed_blit64, 9);
   Sere_DefineFunction("semu_gfx_blit_memory", boxed_blit_memory, 2);
   Sere_DefineFunction("semu_gfx_mem_visible", boxed_mem_visible, 0);
+  Sere_DefineFunction("semu_gfx_take_frame", boxed_take_frame, 0);
   Sere_DefineFunction("semu_gfx_get_debug_tab", boxed_get_debug_tab, 0);
   Sere_DefineFunction("semu_gfx_set_debug_tab", boxed_set_debug_tab, 1);
   Sere_DefineFunction("semu_gfx_set_memory_view", boxed_set_memory_view, 2);

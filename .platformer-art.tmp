@@ -1,0 +1,122 @@
+; Hand-drawn RGB332 sprite data. $00 is transparent, $25 is the outline.
+; Player frames face right; the renderer mirrors rows when facing left.
+; Every player frame is 8x12 with visible soles on the final row.
+
+player_idle: ; 8x12
+        .byte $00,$00,$25,$25,$25,$25,$00,$00
+        .byte $00,$25,$E8,$E8,$E8,$E8,$25,$00
+        .byte $25,$E8,$FC,$FC,$E8,$E8,$E8,$25
+        .byte $00,$25,$25,$FA,$FA,$FA,$FA,$25
+        .byte $00,$00,$25,$FA,$FF,$25,$FA,$25
+        .byte $00,$00,$25,$FA,$FA,$FA,$FA,$25
+        .byte $00,$25,$E8,$E8,$25,$FA,$25,$00
+        .byte $25,$E8,$1A,$1A,$1A,$25,$25,$00
+        .byte $25,$1A,$25,$1A,$1A,$1A,$FA,$25
+        .byte $00,$25,$2F,$2F,$2F,$2F,$25,$00
+        .byte $00,$25,$2F,$25,$25,$2F,$25,$00
+        .byte $25,$49,$49,$25,$25,$49,$49,$25
+
+player_walk: ; 8x12
+        .byte $00,$00,$25,$25,$25,$25,$00,$00
+        .byte $00,$25,$E8,$E8,$E8,$E8,$25,$00
+        .byte $25,$E8,$FC,$FC,$E8,$E8,$E8,$25
+        .byte $00,$25,$25,$FA,$FA,$FA,$FA,$25
+        .byte $00,$00,$25,$FA,$FF,$25,$FA,$25
+        .byte $00,$00,$25,$FA,$FA,$FA,$FA,$25
+        .byte $00,$25,$E8,$E8,$25,$FA,$25,$00
+        .byte $25,$E8,$1A,$1A,$1A,$FA,$FA,$25
+        .byte $00,$25,$25,$1A,$1A,$1A,$25,$00
+        .byte $00,$00,$25,$2F,$2F,$2F,$25,$00
+        .byte $00,$25,$2F,$2F,$25,$25,$2F,$25
+        .byte $25,$49,$49,$25,$00,$00,$49,$25
+
+player_jump: ; 8x12
+        .byte $00,$00,$25,$25,$25,$25,$00,$00
+        .byte $00,$25,$E8,$E8,$E8,$E8,$25,$00
+        .byte $25,$E8,$FC,$FC,$E8,$E8,$E8,$25
+        .byte $00,$25,$25,$FA,$FA,$FA,$FA,$25
+        .byte $00,$00,$25,$FA,$FF,$25,$FA,$25
+        .byte $25,$00,$25,$FA,$FA,$FA,$FA,$25
+        .byte $25,$FA,$E8,$E8,$25,$FA,$25,$00
+        .byte $00,$25,$1A,$1A,$1A,$FA,$FA,$25
+        .byte $00,$25,$1A,$1A,$1A,$1A,$25,$00
+        .byte $25,$49,$2F,$2F,$2F,$25,$00,$00
+        .byte $25,$49,$25,$25,$2F,$2F,$25,$00
+        .byte $00,$00,$00,$00,$25,$49,$49,$25
+
+enemy_idle: ; 8x8
+        .byte $00,$00,$25,$00,$00,$25,$00,$00
+        .byte $00,$00,$25,$00,$00,$25,$00,$00
+        .byte $00,$25,$25,$25,$25,$25,$25,$00
+        .byte $25,$AF,$83,$83,$83,$AF,$83,$25
+        .byte $25,$83,$83,$25,$83,$83,$FF,$25
+        .byte $25,$83,$63,$25,$63,$83,$25,$25
+        .byte $00,$25,$83,$83,$83,$83,$25,$00
+        .byte $25,$00,$25,$00,$00,$25,$00,$25
+
+enemy_walk: ; 8x8
+        .byte $00,$25,$00,$00,$00,$00,$25,$00
+        .byte $00,$00,$25,$00,$00,$25,$00,$00
+        .byte $00,$25,$25,$25,$25,$25,$25,$00
+        .byte $25,$AF,$83,$83,$83,$AF,$83,$25
+        .byte $25,$83,$83,$25,$83,$83,$FF,$25
+        .byte $25,$83,$63,$25,$63,$83,$25,$25
+        .byte $00,$25,$83,$83,$83,$83,$25,$00
+        .byte $00,$25,$00,$25,$25,$00,$25,$00
+
+coin_sprite: ; 6x8
+        .byte $00,$00,$25,$25,$00,$00
+        .byte $00,$25,$FC,$FC,$25,$00
+        .byte $25,$FC,$FF,$FC,$FC,$25
+        .byte $25,$FC,$FF,$FC,$F0,$25
+        .byte $25,$FC,$FF,$FC,$F0,$25
+        .byte $25,$FC,$FC,$FC,$F0,$25
+        .byte $00,$25,$F0,$F0,$25,$00
+        .byte $00,$00,$25,$25,$00,$00
+
+; 3x5 glyphs, one row per byte; bits 2..0 are left-to-right pixels.
+; Glyph address = font_alpha + (ASCII - 65) * 5, likewise for digits.
+font_alpha:
+        .byte 2,5,7,5,5 ; A
+        .byte 6,5,6,5,6 ; B
+        .byte 3,4,4,4,3 ; C
+        .byte 6,5,5,5,6 ; D
+        .byte 7,4,6,4,7 ; E
+        .byte 7,4,6,4,4 ; F
+        .byte 3,4,5,5,3 ; G
+        .byte 5,5,7,5,5 ; H
+        .byte 7,2,2,2,7 ; I
+        .byte 1,1,1,5,2 ; J
+        .byte 5,5,6,5,5 ; K
+        .byte 4,4,4,4,7 ; L
+        .byte 5,7,7,5,5 ; M
+        .byte 5,7,7,7,5 ; N
+        .byte 2,5,5,5,2 ; O
+        .byte 6,5,6,4,4 ; P
+        .byte 2,5,5,3,1 ; Q
+        .byte 6,5,6,5,5 ; R
+        .byte 3,4,2,1,6 ; S
+        .byte 7,2,2,2,2 ; T
+        .byte 5,5,5,5,7 ; U
+        .byte 5,5,5,5,2 ; V
+        .byte 5,5,7,7,5 ; W
+        .byte 5,5,2,5,5 ; X
+        .byte 5,5,2,2,2 ; Y
+        .byte 7,1,2,4,7 ; Z
+
+font_digits:
+        .byte 7,5,5,5,7 ; 0
+        .byte 2,6,2,2,7 ; 1
+        .byte 6,1,2,4,7 ; 2
+        .byte 6,1,2,1,6 ; 3
+        .byte 5,5,7,1,1 ; 4
+        .byte 7,4,6,1,6 ; 5
+        .byte 3,4,6,5,2 ; 6
+        .byte 7,1,2,2,2 ; 7
+        .byte 2,5,2,5,2 ; 8
+        .byte 2,5,3,1,6 ; 9
+
+font_space:    .byte 0,0,0,0,0
+font_question: .byte 6,1,2,0,2
+font_slash:    .byte 1,1,2,4,4
+font_dash:     .byte 0,0,7,0,0

@@ -29,6 +29,11 @@ def gfx_blit64(index: i64, p0: i64, p1: i64, p2: i64, p3: i64, p4: i64, p5: i64,
 extern "C" "semu_gfx_mem_visible"
 def gfx_mem_visible() -> i64
 
+# Returns 1 once for each frame the program finished drawing by writing to the
+# frame-sync port ($E000), and clears the request.
+extern "C" "semu_gfx_take_frame"
+def gfx_take_frame() -> i64
+
 # Redraws the window with the current CPU state or memory viewer.
 extern "C" "semu_gfx_frame"
 def gfx_frame(a: i64, x: i64, y: i64, sp: i64, pc: i64, p: i64, cycles: i64, speed: i64, state: i64) -> void

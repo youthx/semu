@@ -35,6 +35,13 @@ SYS_READ_FILE    = $04
 ; ----------------------------
 ; Kernel state in RAM
 ; ----------------------------
+.org $0000
+
+STR_PTR_LO:        .byte 0
+STR_PTR_HI:        .byte 0
+ADDR_LO:           .byte 0
+ADDR_HI:           .byte 0
+
 .org $0200
 
 CUR_ROW:            .byte 0
@@ -48,14 +55,11 @@ FILE_START_LO:     .byte 0
 FILE_START_HI:     .byte 0
 FILE_LEN:          .byte 0
 SYSCALL_NUM:       .byte 0
-STR_PTR_LO:        .byte 0
-STR_PTR_HI:        .byte 0
+STR_REMAIN:        .byte 0
 LINE_BUF:          .res 64
 DISK_BUF:          .res 256
 TMP_ROW:           .byte 0
 TMP_COL:           .byte 0
-ADDR_LO:           .byte 0
-ADDR_HI:           .byte 0
 FONT_PTR_LO:       .byte 0
 FONT_PTR_HI:       .byte 0
 GLYPH_ROW:         .byte 0
@@ -95,8 +99,6 @@ irq_handler:
         PLA
         RTI
 
-; Clear the RAM pages used by this kernel. The framebuffer is initialized by
-; init_screen rather than this RAM loop.
 init_memory:
         LDA #$00
         LDX #$00
@@ -123,8 +125,7 @@ init_screen:
         STA ADDR_LO
         LDA #$40
         STA ADDR_HI
-        LDA #$00
-        LDX #$40
+        LDX #$20
 screen_clear_page:
         LDY #$00
 screen_clear_loop:
@@ -167,12 +168,14 @@ init_kernel_state:
 kernel_main:
         LDX #<banner
         LDY #>banner
+        LDA #$12
+        STA STR_REMAIN
         JSR sc_print_string
 kernel_idle:
         JMP kernel_idle
 
 banner:
-        .asciiz "SEMU KERNEL READY"
+        .byte $53,$45,$4D,$55,$20,$4B,$45,$52,$4E,$45,$4C,$20,$52,$45,$41,$44,$59,$00
 
 ; Three-bit rows for the characters used by the boot banner.
 font_space: .byte 0,0,0,0,0
@@ -221,10 +224,13 @@ sc_print_string:
         STX STR_PTR_LO
         STY STR_PTR_HI
 sc_print_next:
+        LDA STR_REMAIN
+        BEQ sc_print_done
         LDY #$00
         LDA (STR_PTR_LO),Y
         BEQ sc_print_done
         JSR print_char
+        DEC STR_REMAIN
         INC STR_PTR_LO
         BNE sc_print_next
         INC STR_PTR_HI
@@ -281,64 +287,29 @@ screen_row_done:
         INC ADDR_HI
 screen_no_carry:
         LDY #$00
-        JSR select_glyph
-        LDA #$00
-        STA GLYPH_ROW
-screen_char_row:
-        LDY GLYPH_ROW
-        LDA (FONT_PTR_LO),Y
-        STA GLYPH_MASK
-        LDY #$00
-        LDA GLYPH_MASK
-        AND #$04
-        BEQ glyph_pixel_0_off
-        LDA #$1C
-glyph_pixel_0_off:
-        LDA #$00
-        STA (ADDR_LO),Y
-        INY
-        LDA GLYPH_MASK
-        AND #$02
-        BEQ glyph_pixel_1_off
-        LDA #$1C
-glyph_pixel_1_off:
-        LDA #$00
-        STA (ADDR_LO),Y
-        INY
-        LDA GLYPH_MASK
-        AND #$01
-        BEQ glyph_pixel_2_off
-        LDA #$1C
-glyph_pixel_2_off:
-        LDA #$00
-        STA (ADDR_LO),Y
-        INC GLYPH_ROW
-        LDA GLYPH_ROW
-        CMP #FONT_ROWS
+        LDA LINE_BUF
+        CMP #$20
         BEQ screen_char_done
-        CLC
-        LDA ADDR_LO
-        ADC #$80
-        STA ADDR_LO
-        LDA ADDR_HI
-        ADC #$00
-        STA ADDR_HI
-        LDY #$00
-        JMP screen_char_row
+        LDA #$1C
+        STA (ADDR_LO),Y
+        INY
+        STA (ADDR_LO),Y
+        INY
+        STA (ADDR_LO),Y
 screen_char_done:
         RTS
 
 select_glyph:
         LDA LINE_BUF
         AND #$1F
+        STA GLYPH_MASK
         ASL A
         ASL A
         CLC
-        ADC LINE_BUF
+        ADC GLYPH_MASK
         CLC
         ADC #<font_any
         STA FONT_PTR_LO
-        CLC
         LDA #>font_any
         ADC #$00
         STA FONT_PTR_HI
@@ -348,34 +319,34 @@ select_glyph:
 ; punctuation and letters visible even when a dedicated bitmap is absent.
 font_any:
         .byte 0,0,0,0,0
-        .byte 1,1,1,1,1
+        .byte 2,5,7,5,5
         .byte 2,2,2,2,2
         .byte 3,3,3,3,3
-        .byte 4,4,4,4,4
-        .byte 5,5,5,5,5
+        .byte 6,5,5,5,6
+        .byte 7,4,6,4,7
         .byte 6,6,6,6,6
         .byte 7,7,7,7,7
         .byte 1,2,4,2,1
         .byte 2,5,2,5,2
         .byte 3,6,3,6,3
-        .byte 4,1,4,1,4
-        .byte 5,2,5,2,5
-        .byte 6,3,6,3,6
-        .byte 7,4,7,4,7
+        .byte 5,6,4,6,5
+        .byte 4,4,4,4,7
+        .byte 5,7,5,5,5
+        .byte 5,7,7,7,5
         .byte 1,3,7,3,1
         .byte 2,6,7,6,2
-        .byte 3,5,7,5,3
-        .byte 4,4,7,4,4
+        .byte 6,5,6,6,5
+        .byte 7,4,7,1,7
         .byte 5,3,7,3,5
-        .byte 6,2,7,2,6
+        .byte 5,5,5,5,7
         .byte 7,1,7,1,7
         .byte 1,4,2,4,1
         .byte 2,5,3,5,2
         .byte 3,6,4,6,3
-        .byte 4,7,5,7,4
-        .byte 5,1,6,1,5
+        .byte 5,5,2,2,2
         .byte 6,2,1,2,6
         .byte 7,3,2,3,7
         .byte 1,5,4,5,1
         .byte 2,6,5,6,2
         .byte 3,7,6,7,3
+        .byte 4,2,7,2,4

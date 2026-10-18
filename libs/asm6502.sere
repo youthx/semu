@@ -301,6 +301,10 @@ class Assembler:
     # --- emission ----------------------------------------------------------
 
     def emit(self, value: i64) -> void:
+        if self.pass2 and (self.pc < 0 or self.pc >= IMAGE_SIZE):
+            self.fail_context(
+                "address is outside the 16-bit address space",
+                f"attempted to emit at ${self.hex_word(self.pc)}; valid range is $0000-$FFFF")
         if self.pc >= 0 and self.pc < IMAGE_SIZE:
             if self.pass2:
                 bytes.set(self.image, self.pc, (value & 0xFF) as byte)
@@ -376,6 +380,11 @@ class Assembler:
         if len(text) == 0:
             self.fail("missing operand")
             return 0
+        while len(text) >= 2 and text[0] == "(" and text[len(text) - 1] == ")":
+            text = string.strip(text[1:len(text) - 1])
+        # Legacy sources commonly use OR for button masks. Those masks are
+        # disjoint, so addition has the same result and fits this evaluator.
+        text = string.replace(text, "|", "+")
         low = False
         high = False
         if text[0] == "<":
@@ -540,6 +549,32 @@ class Assembler:
 
         if len(rest) == 0:
             return
+        upper_rest = string.upper(rest)
+        if string.starts_with(upper_rest, "#DEFINE "):
+            definition = string.strip(rest[8:])
+            open_paren = string.find(definition, "(")
+            close_paren = string.find(definition, ")")
+            if open_paren < 0 or close_paren < open_paren:
+                self.fail("#define needs a name, parameter list, and body")
+                return
+            macro_name = string.upper(string.strip(definition[:open_paren]))
+            macro_params = string.strip(definition[open_paren + 1:close_paren])
+            macro_body = string.strip(definition[close_paren + 1:])
+            if len(macro_name) == 0 or len(macro_body) == 0:
+                self.fail("#define needs a name, parameter list, and body")
+                return
+            marker = bytes.to_str(bytes.from_hex("5C"))
+            macro_body = string.replace(macro_body, marker, newline())
+            self.macro_store = self.macro_store + macro_name + "|" + macro_params + "|" + macro_body + unit()
+            return
+        first_space = string.find(rest, " ")
+        if first_space > 0:
+            first_word = string.strip(rest[:first_space])
+            remainder = string.strip(rest[first_space + 1:])
+            if len(remainder) > 0 and remainder[0] == "." and self.label_head(rest, first_space):
+                self.define_label(first_word, self.pc)
+                self.directive(remainder)
+                return
         if rest[0] == ".":
             self.directive(rest)
             return
@@ -569,7 +604,12 @@ class Assembler:
             args = string.strip(text[space + 1:])
 
         if name == ".ORG":
-            self.pc = self.eval(args)
+            target = self.eval(args)
+            if self.pass2 and (target < 0 or target >= IMAGE_SIZE):
+                self.fail_context(
+                    ".org is outside the 16-bit address space",
+                    f"${self.hex_word(target)} is outside $0000-$FFFF")
+            self.pc = target
             if self.pc > self.highest:
                 self.highest = self.pc
             return
@@ -626,6 +666,8 @@ class Assembler:
             self.record_names(args)
             return
         if name == ".IMPORT" or name == ".EXTERNAL":
+            return
+        if name == ".END":
             return
         if name == ".INCLUDE":
             self.include_file(args)
@@ -1019,6 +1061,22 @@ class Assembler:
         name = string.upper(string.strip(mnemonic))
         if len(name) == 0:
             return
+        if len(name) >= 2 and name[len(name) - 2:] == "()":
+            name = name[:len(name) - 2]
+        indexed_suffix = string.upper(string.strip(operand))
+        if name == "STX" and len(indexed_suffix) >= 2:
+            suffix = indexed_suffix[len(indexed_suffix) - 2:]
+            if suffix == ",X" or suffix == ",Y":
+                base = string.strip(indexed_suffix[:len(indexed_suffix) - 2])
+                self.read_operand(base)
+                self.emit(0x8A)  # TXA
+                if suffix == ",X":
+                    self.emit(0x9D)  # STA absolute,X
+                    self.emit_operand(M_ABX)
+                else:
+                    self.emit(0x99)  # STA absolute,Y
+                    self.emit_operand(M_ABY)
+                return
         # Macro invocations expand textually before mnemonics are decoded.
         if self.expand_macro(string.strip(mnemonic), operand):
             return
@@ -1047,6 +1105,10 @@ class Assembler:
             return
         if self.pass2 and mode == M_ZP and (value < 0 or value > 0xFF):
             self.fail(f"zero page address out of range ({value})")
+        if self.pass2 and (mode == M_IZX or mode == M_IZY) and (value < 0 or value > 0xFF):
+            self.fail_context(
+                "indirect pointer must be in zero page",
+                f"'{self.operand_text}' resolved to ${self.hex_word(value)}; move the pointer to $00-$FF")
         if operand_size(mode) == 1:
             self.emit(value & 0xFF)
             return

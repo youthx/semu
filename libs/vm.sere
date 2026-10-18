@@ -104,7 +104,13 @@ class VM:
         return low | (high << 8)
 
     def load(self, data: list[byte], address: i64 = PROGRAM_START) -> void:
-        for i in range(0, i32(len(data))):
+        count = i32(len(data))
+        available = 0x10000 - address
+        if count > available:
+            count = available
+        if count < 0:
+            count = 0
+        for i in range(0, count):
             self.write(address + (i as i64), data[i])
 
     # --- stack -------------------------------------------------------------

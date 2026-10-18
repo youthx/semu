@@ -6,7 +6,7 @@ add_library(sere_native STATIC native.cpp semu.rc)
 
 # Your existing include
 target_include_directories(sere_native PUBLIC
-    "C:\\Users\\jackw\\OneDrive\\Desktop\\git-projects\\sere-projects\\semu\\venv\\include"
+    "${SERE_INCLUDE_DIR}"
 )
 
 # MSYS2 SDL3 include + lib

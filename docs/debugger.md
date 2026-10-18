@@ -32,7 +32,7 @@ layout changes.
 | --- | --- |
 | `Space` | Run or pause |
 | `S`, `N`, `F10` | Step one instruction |
-| `R`, `F5` | Reset |
+| `F5` | Reset |
 | `[` / `-` | Slow down |
 | `]` / `=` | Speed up |
 | `M` | Toggle CPU/memory tab |
@@ -42,6 +42,10 @@ layout changes.
 
 When the screen has focus, keyboard input is sent to the emulated controller
 and debugger shortcuts are ignored except `Esc` and `F`.
+
+`R` is a controller button (Select), sampled whether or not the screen holds
+focus, so a running program can use it as a restart key. Use `F5` to reset the
+emulated machine from the debugger.
 
 ## Execution states
 

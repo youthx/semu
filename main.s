@@ -10,6 +10,7 @@
 ;
 ;  Controls:
 ;    Arrow keys / D-pad   steer
+;    R                    restart at any time
 ;    Start or A           restart after dying
 ;
 ;  Design notes
@@ -25,8 +26,9 @@
 ;  head), so a step costs a few hundred cycles instead of clearing 16K.
 ;
 ;  The host runs `speed` cycles per displayed frame (12000 by default) with
-;  vsync on. `wait` burns about 15000 cycles for responsive movement.
-;  Raise DELAY_OUT or DELAY_IN for a slower game.
+;  vsync on. `wait` burns about 82000 cycles, so a step lands every seven or
+;  eight frames -- roughly nine moves a second. Raise DELAY_OUT or DELAY_IN
+;  for a slower game, lower them for a faster one.
 ; =========================================================================
 
 ; --- hardware -----------------------------------------------------------
@@ -42,7 +44,8 @@ BTN_DOWN    = %00100000
 BTN_LEFT    = %01000000
 BTN_RIGHT   = %10000000
 
-BTN_RESTART = %00001001                ; Start or A
+BTN_RESTART = %00001001                ; Start or A, restarts after a death
+BTN_RESET   = %00000100                ; R (Select), restarts at any time
 
 ; --- colours (RGB332: rrrgggbb) -----------------------------------------
 BLACK       = %00000000
@@ -83,8 +86,8 @@ BODY_X      = $0200
 BODY_Y      = $0300
 
 ; --- pacing -------------------------------------------------------------
-DELAY_OUT   = $18                      ; 24 outer iterations
-DELAY_IN    = $80                      ; 128 inner iterations, about 15K cycles
+DELAY_OUT   = $40                      ; 64 outer iterations
+DELAY_IN    = $FF                      ; 255 inner iterations, about 82K cycles
 
 
 ; =========================================================================
@@ -96,6 +99,11 @@ start:
         JSR wait                       ; a beat of grace before the first move
 
 main_loop:
+        ; --- R restarts on the spot, alive or dead ----------------------
+        LDA PAD
+        AND #BTN_RESET
+        BNE restart
+
         LDA STATE
         BEQ play_step
         ; --- dead: idle until the player asks for another run ------------
@@ -103,6 +111,7 @@ main_loop:
         LDA PAD
         AND #BTN_RESTART
         BEQ main_loop
+restart:
         JSR clear_screen
         JSR init_game
         JMP main_loop

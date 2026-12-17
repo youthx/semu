@@ -45,7 +45,8 @@ loop:   LDA #$1C
 
 The assembler accepts hexadecimal (`$FF`, `0xFF`), binary (`%10101100`,
 `0b10101100`), decimal, character literals such as `'A`, labels, the current
-address `*`, and simple `+`/`-` expressions.
+address `*`, parentheses, and `+`, `-`, `<<`, `>>`, `&`, `^`, `|`
+expressions.
 
 Low and high-byte prefixes are useful for pointers:
 
@@ -67,6 +68,7 @@ Low and high-byte prefixes are useful for pointers:
 | `.align` | Pad to an alignment boundary |
 | `.org` | Move the assembly address |
 | `.equ` | Define a named constant |
+| `.include` | Insert another source file, resolved relative to the including file |
 
 Example:
 

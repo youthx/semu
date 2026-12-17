@@ -58,6 +58,10 @@ base   = $4000
 end    = $7FFF
 ```
 
+The host display reads the framebuffer's underlying RAM directly, bypassing
+the storage bus. Device registers that overlap `$4000-$7FFF` therefore never
+appear as stray pixels on screen.
+
 Pixel `(x, y)` lives at:
 
 ```text
@@ -89,6 +93,10 @@ frame. The bits are:
 | 5 | `$20` | Down |
 | 6 | `$40` | Left |
 | 7 | `$80` | Right |
+
+`$4016` is a controller register, not framebuffer RAM: reads return the
+published pad state and writes update that latch without changing the visible
+pixel at framebuffer offset `$16`.
 
 Read it like any other I/O register:
 

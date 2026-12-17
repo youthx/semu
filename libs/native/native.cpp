@@ -171,10 +171,35 @@ static int64_t storage_busy_cycles = 0;
 static bool storage_initialized = false;
 static char storage_path_buffer[512];
 
+// Full 256-key keyboard matrix exposed at $E100-$E11F. Only populated while
+// the emulated screen owns keyboard focus; Escape always belongs to the host.
+static uint8_t keyboard_bits[32];
+static bool screen_focus = false;
+
+static void refresh_keyboard(void) {
+  for (int32_t i = 0; i < 32; ++i)
+    keyboard_bits[i] = 0;
+  if (!screen_focus || sdl_GetKeyboardState == nullptr)
+    return;
+  int count = 0;
+  const bool *keys = sdl_GetKeyboardState(&count);
+  if (keys == nullptr)
+    return;
+  const int limit = count < 256 ? count : 256;
+  for (int i = 0; i < limit; ++i) {
+    if (i == SDL_SCANCODE_ESCAPE)
+      continue;
+    if (keys[i])
+      keyboard_bits[i >> 3] |= (uint8_t)(1u << (i & 7));
+  }
+}
+
 // Frame-sync port. A program writes here after it has finished painting a
 // frame; the host then copies the framebuffer and presents exactly once, so a
-// half-drawn picture is never shown. Cleared by semu_gfx_take_frame().
+// half-drawn picture is never shown. Reading $E001 returns a counter of the
+// frames shown so far, which a program can wait on to pace itself.
 static bool storage_frame_request = false;
+static int64_t presented_frames = 0;
 
 static const char* storage_path(const char* name) {
   char executable[512];
@@ -286,6 +311,14 @@ extern "C" int64_t semu_storage_read(int64_t address) {
   if (a == 0x5E06) return 0x01;
   if (a == 0x5E07) return 0x00;
   if (a >= 0x5F00 && a <= 0x5FFF) return storage_block[a - 0x5F00];
+  // Display frame counter: advances once for every frame the host presents.
+  if (a == 0xE001)
+    return presented_frames & 0xFF;
+  if (a == 0xE002)
+    return (presented_frames >> 8) & 0xFF;
+  // Full keyboard matrix (SDL scancode bit index).
+  if (a >= 0xE100 && a <= 0xE11F)
+    return keyboard_bits[a - 0xE100];
   return STORAGE_NOT_MAPPED;
 }
 
@@ -310,11 +343,19 @@ extern "C" int64_t semu_storage_write(int64_t address, int64_t value) {
   if (a == 0x5E04) { storage_block_hi = v; return 1; }
   if (a >= 0x5F00 && a <= 0x5FFF) { storage_block[a - 0x5F00] = v; return 1; }
   if (a == 0x5E00) {
+    storage_command = v;
+    storage_status = 0x02;
+    storage_busy_cycles = v == 0x02 ? 4000 : 2000;
+    return 1;
+  }
   // Frame-sync port: any write asks for the current picture to be presented.
   if (a == 0xE000) {
     storage_frame_request = true;
     return 1;
   }
+  // Keyboard matrix is read-only.
+  if (a >= 0xE100 && a <= 0xE11F)
+    return 1;
   return 0;
 }
 
@@ -323,12 +364,7 @@ extern "C" int64_t semu_storage_write(int64_t address, int64_t value) {
 extern "C" int64_t semu_gfx_take_frame(void) {
   const int64_t pending = storage_frame_request ? 1 : 0;
   storage_frame_request = false;
-  return pendinge_command = v;
-    storage_status = 0x02;
-    storage_busy_cycles = v == 0x02 ? 4000 : 2000;
-    return 1;
-  }
-  return 0;
+  return pending;
 }
 
 extern "C" void semu_storage_tick(int64_t cycles) {
@@ -352,8 +388,8 @@ static float screen_zoom = 2.0f;
 static bool screen_dirty = false;
 
 // While the screen is focused the keyboard belongs to the emulated CPU and the
-// debugger shortcuts stay out of the way.
-static bool screen_focus = false;
+// debugger shortcuts stay out of the way (screen_focus is declared above the
+// storage bus so the keyboard matrix can be gated by it).
 
 // Layout: 0 = tabbed (CPU/MEM tabs, left panel + screen), 1 = split (MEM left, screen centre, CPU right)
 static int32_t layout = 0;
@@ -752,6 +788,8 @@ extern "C" int64_t semu_gfx_init(int64_t width, int64_t height, int64_t zoom) {
   if (screen_bytes > MAX_SCREEN_BYTES) {
     return 0;
   }
+  memset(screen_pixels, 0, (size_t)screen_bytes);
+  screen_dirty = false;
 
   const float window_w = base_window_w();
   const float window_h = MARGIN + (float)screen_h * screen_zoom + MARGIN;
@@ -784,6 +822,13 @@ extern "C" int64_t semu_gfx_init(int64_t width, int64_t height, int64_t zoom) {
   if (screen_texture == nullptr) {
     return 0;
   }
+  // Initialize the streaming texture before the first presented frame so
+  // uninitialized GPU memory can never flash on screen.
+  sdl_UpdateTexture(screen_texture, nullptr, screen_pixels, screen_w);
+
+  for (int32_t i = 0; i < 32; ++i)
+    keyboard_bits[i] = 0;
+  refresh_keyboard();
 
   g_panel_offset = MARGIN;
   update_buttons();
@@ -813,6 +858,14 @@ static void storage_copy_packed8(uint8_t* destination, int64_t packed) {
   for (int32_t i = 0; i < 8; ++i) {
     destination[i] = (uint8_t)((bits >> (i * 8)) & 0xFFu);
   }
+}
+
+// Clears the host screen buffer and asks for it to be uploaded next frame.
+extern "C" void semu_gfx_clear(void) {
+  if (screen_bytes > 0) {
+    memset(screen_pixels, 0, (size_t)screen_bytes);
+  }
+  screen_dirty = true;
 }
 
 // Stores eight consecutive framebuffer pixels packed little-endian.
@@ -852,11 +905,10 @@ extern "C" int64_t semu_gfx_poll(void) {
     if (event.type == SDL_EVENT_QUIT) {
       action = ACTION_QUIT;
     } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-      // While the screen holds focus every key belongs to the CPU: ESC (or F)
-      // gives the keyboard back to the debugger and nothing else is consumed.
+      // While the screen holds focus every key except Escape belongs to the
+      // CPU. Escape releases focus back to the debugger.
       if (screen_focus) {
-        if (event.key.scancode == SDL_SCANCODE_ESCAPE ||
-            event.key.scancode == SDL_SCANCODE_F) {
+        if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
           screen_focus = false;
         }
         continue;
@@ -928,6 +980,7 @@ extern "C" int64_t semu_gfx_poll(void) {
       }
     }
   }
+  refresh_keyboard();
   return action;
 }
 
@@ -970,6 +1023,7 @@ extern "C" void semu_gfx_frame(int64_t a, int64_t x, int64_t y, int64_t sp, int6
   }
   draw_screen();
 
+  presented_frames++;
   sdl_RenderPresent(renderer);
 }
 
@@ -1066,6 +1120,11 @@ static Sere_Object* boxed_input(Sere_Object* const* args, int32_t nargs) {
   return Sere_Long_FromI64(semu_input_state());
 }
 
+static Sere_Object *boxed_clear(Sere_Object *const *args, int32_t nargs) {
+  semu_gfx_clear();
+  return Sere_None_New();
+}
+
 static Sere_Object* boxed_blit(Sere_Object* const* args, int32_t nargs) {
   semu_gfx_blit(arg_i64(args, nargs, 0, 0), arg_i64(args, nargs, 1, 0));
   return Sere_None_New();
@@ -1117,6 +1176,7 @@ extern "C" void sere_mod_init(void) {
   Sere_DefineFunction("semu_gfx_shutdown", boxed_shutdown, 0);
   Sere_DefineFunction("semu_gfx_poll", boxed_poll, 0);
   Sere_DefineFunction("semu_input_state", boxed_input, 0);
+  Sere_DefineFunction("semu_gfx_clear", boxed_clear, 0);
   Sere_DefineFunction("semu_gfx_blit", boxed_blit, 2);
   Sere_DefineFunction("semu_gfx_blit64", boxed_blit64, 9);
   Sere_DefineFunction("semu_gfx_blit_memory", boxed_blit_memory, 2);

@@ -8,6 +8,7 @@
 # Supported syntax:
 #   label:            labels, may share a line with an instruction
 #   NAME = expr       constant
+#   .include "file"   insert another source file (relative to this one)
 #   .org expr         set the assembly address
 #   .byte v, ...      raw bytes          (.db, .by)
 #   .word v, ...      16-bit little endian (.dw)
@@ -18,7 +19,8 @@
 #   ; comment
 #
 # Expressions accept $FF, %1010, 0xFF, 0b1010, 123, 'c' (character), * (current
-# address), labels and + / - chains, with optional <low or >high prefixes.
+# address), labels, parentheses, + - << >> & ^ | operators, with optional
+# <low or >high prefixes.
 #
 # Operand selection follows a deterministic rule so both passes agree:
 # numeric operands <= $FF use zero page when the mnemonic has a zero page form,
@@ -30,6 +32,7 @@
 
 import bytes
 import fs
+import path
 import string
 
 const IMAGE_SIZE: i64 = 0x10000
@@ -209,8 +212,12 @@ class Assembler:
     collecting_repeat: bool
     repeat_count: i64
     repeat_body: str
+    base_dir: str
+    include_stack: str
+    current_file: str
+    pass_symbols: str
 
-    def __init__(self, origin: i64) -> void:
+    def __init__(self, origin: i64, source_path: str = "") -> void:
         self.image = bytes.zeros(IMAGE_SIZE)
         self.origin = origin
         self.pc = origin
@@ -235,6 +242,14 @@ class Assembler:
         self.collecting_repeat = False
         self.repeat_count = 0
         self.repeat_body = ""
+        self.base_dir = ""
+        if len(source_path) > 0:
+            self.base_dir = self.normalize_path(path.dirname(source_path))
+            if len(self.base_dir) == 0:
+                self.base_dir = "."
+        self.include_stack = ""
+        self.current_file = ""
+        self.pass_symbols = ""
 
     # --- driving -----------------------------------------------------------
 
@@ -248,14 +263,24 @@ class Assembler:
         self.pass2 = second
         self.pc = self.origin
         self.line_no = 0
+        self.include_stack = ""
+        self.current_file = ""
+        self.pass_symbols = ""
+        self.cond_depth = 0
+        self.cond_active = 0
+        self.cond_taken = 0
         lines = string.split(source, newline())
         i = 0
         while i < i32(len(lines)):
             self.line(lines[i])
             i += 1
 
-    # Report an error with context. Format: line NNN: message
+    # Report an error with context. Format: line NNN: message, or
+    # file:line NNN: message while assembling an included file.
     def fail(self, message: str) -> void:
+        if len(self.current_file) > 0:
+            self.errors = self.errors + f"{self.current_file}:{self.line_no}: {message}" + newline()
+            return
         self.errors = self.errors + f"line {self.line_no}: {message}" + newline()
 
     # Report error with additional context about assembly state
@@ -321,22 +346,60 @@ class Assembler:
     # string searches.
 
     def define_label(self, name: str, value: i64) -> void:
-        if self.pass2:
-            return
         if len(self.scope) > 0:
             # Inside .proc a label is also reachable unqualified, which keeps
             # plain references like "BNE loop" working.
-            self.add_label(self.scope + name, value)
-            if self.find_label(name) < 0:
+            scoped = self.scope + name
+            if self.pass2:
+                self.record_pass_symbol(scoped)
+                if not self.has_pass_symbol(name):
+                    self.record_pass_symbol(name)
+                return
+            self.add_label(scoped, value)
+            self.record_pass_symbol(scoped)
+            if not self.has_pass_symbol(name):
                 self.add_label(name, value)
+                self.record_pass_symbol(name)
+            return
+        if self.pass2:
+            self.record_pass_symbol(name)
             return
         if self.find_label(name) >= 0:
             self.fail(f"label '{name}' is already defined")
             return
         self.add_label(name, value)
+        self.record_pass_symbol(name)
 
     def add_label(self, key: str, value: i64) -> void:
         self.labels = self.labels + key + "=" + self.dec(value) + ";"
+
+    # Symbols seen so far in the current pass. Conditional assembly uses this
+    # rather than the full table so .ifdef/.ifndef take the same branch in
+    # both passes (for example with include guards).
+    def record_pass_symbol(self, name: str) -> void:
+        if len(name) == 0:
+            return
+        if self.has_pass_symbol(name):
+            return
+        self.pass_symbols = self.pass_symbols + name + ";"
+
+    def has_pass_symbol(self, name: str) -> bool:
+        if len(name) == 0:
+            return False
+        needle = name + ";"
+        start = 0
+        while start < i32(len(self.pass_symbols)):
+            window = self.pass_symbols[start:]
+            found = string.find(window, needle)
+            if found < 0:
+                return False
+            position = start + found
+            if position > 0:
+                if self.pass_symbols[position - 1] != ";":
+                    start = position + 1
+                    continue
+            return True
+        return False
 
     def lookup_label(self, name: str) -> i64:
         if len(name) == 0:
@@ -373,6 +436,52 @@ class Assembler:
 
     # --- expressions -------------------------------------------------------
 
+    # Remove a pair of parentheses only when they enclose the whole expression.
+    def strip_outer_parens(self, text: str) -> str:
+        body = string.strip(text)
+        while len(body) >= 2 and body[0] == "(" and body[len(body) - 1] == ")":
+            depth = 0
+            closes_early = False
+            i = 0
+            while i < len(body):
+                glyph = body[i]
+                if glyph == "(":
+                    depth += 1
+                elif glyph == ")":
+                    depth -= 1
+                    if depth == 0 and i != len(body) - 1:
+                        closes_early = True
+                        break
+                i += 1
+            if closes_early or depth != 0:
+                break
+            body = string.strip(body[1:len(body) - 1])
+        return body
+
+    # Index of the last top-level occurrence of `op`, or -1 when absent.
+    # Operators inside parentheses are skipped so nested expressions work.
+    def find_top(self, text: str, op: str) -> i64:
+        depth = 0
+        found = -1
+        width = len(op)
+        i = 0
+        while i < len(text):
+            glyph = text[i]
+            if glyph == "(":
+                depth += 1
+            elif glyph == ")":
+                if depth > 0:
+                    depth -= 1
+            elif depth == 0:
+                if width == 1:
+                    if glyph == op:
+                        found = i
+                elif i + 1 < len(text) and text[i] == op[0] and text[i + 1] == op[1]:
+                    found = i
+                    i += 1
+            i += 1
+        return found
+
     def eval(self, expr: str) -> i64:
         self.uses_label = False
         self.operand_undefined = False
@@ -380,45 +489,90 @@ class Assembler:
         if len(text) == 0:
             self.fail("missing operand")
             return 0
-        while len(text) >= 2 and text[0] == "(" and text[len(text) - 1] == ")":
-            text = string.strip(text[1:len(text) - 1])
-        # Legacy sources commonly use OR for button masks. Those masks are
-        # disjoint, so addition has the same result and fits this evaluator.
-        text = string.replace(text, "|", "+")
+        text = self.strip_outer_parens(text)
         low = False
         high = False
-        if text[0] == "<":
+        if len(text) > 0 and text[0] == "<" and not string.starts_with(text, "<<"):
             low = True
             text = string.strip(text[1:])
-        elif text[0] == ">":
+        elif len(text) > 0 and text[0] == ">" and not string.starts_with(text, ">>"):
             high = True
             text = string.strip(text[1:])
-        value = self.eval_sum(text)
+        value = self.eval_or(text)
         if low:
             return value & 0xFF
         if high:
             return (value >> 8) & 0xFF
         return value
 
-    def eval_sum(self, text: str) -> i64:
-        total = 0
-        polarity = 1
-        term = ""
-        i = 0
-        while i < i32(len(text)):
-            glyph = text[i]
-            if glyph == "+":
-                total = total + polarity * self.eval_term(term)
-                polarity = 1
-                term = ""
-            elif glyph == "-":
-                total = total + polarity * self.eval_term(term)
-                polarity = -1
-                term = ""
-            else:
-                term = term + glyph
-            i += 1
-        return total + polarity * self.eval_term(term)
+    def eval_or(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        pos = self.find_top(body, "|")
+        if pos > 0:
+            return self.eval_or(body[:pos]) | self.eval_xor(body[pos + 1:])
+        return self.eval_xor(body)
+
+    def eval_xor(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        pos = self.find_top(body, "^")
+        if pos > 0:
+            return self.eval_xor(body[:pos]) ^ self.eval_and(body[pos + 1:])
+        return self.eval_and(body)
+
+    def eval_and(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        pos = self.find_top(body, "&")
+        if pos > 0:
+            return self.eval_and(body[:pos]) & self.eval_shift(body[pos + 1:])
+        return self.eval_shift(body)
+
+    def eval_shift(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        right_shift = self.find_top(body, ">>")
+        left_shift = self.find_top(body, "<<")
+        pos = right_shift
+        if left_shift > pos:
+            pos = left_shift
+        if pos > 0:
+            left = self.eval_shift(body[:pos])
+            right = self.eval_add(body[pos + 2:])
+            if pos == right_shift:
+                return left >> right
+            return left << right
+        return self.eval_add(body)
+
+    def eval_add(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        plus = self.find_top(body, "+")
+        minus = self.find_top(body, "-")
+        pos = plus
+        is_plus = True
+        if minus > pos:
+            pos = minus
+            is_plus = False
+        if pos == 0:
+            if is_plus:
+                return self.eval_add(body[1:])
+            return 0 - self.eval_add(body[1:])
+        if pos > 0:
+            left = self.eval_add(body[:pos])
+            right = self.eval_add(body[pos + 1:])
+            if is_plus:
+                return left + right
+            return left - right
+        return self.eval_factor(body)
+
+    def eval_factor(self, text: str) -> i64:
+        body = self.strip_outer_parens(text)
+        if len(body) == 0:
+            return 0
+        if body[0] == "<" and not string.starts_with(body, "<<"):
+            return self.eval_or(string.strip(body[1:])) & 0xFF
+        if body[0] == ">" and not string.starts_with(body, ">>"):
+            return (self.eval_or(string.strip(body[1:])) >> 8) & 0xFF
+        if body == "*":
+            return self.pc
+        return self.eval_term(body)
 
     def eval_term(self, text: str) -> i64:
         term = string.strip(text)
@@ -443,12 +597,16 @@ class Assembler:
                 return self.bin_value(term[2:])
             return self.dec_value(term)
         value = self.lookup_label(term)
+        # Forward references are unresolved in pass 1, but they must still be
+        # treated as label operands so instruction sizes match pass 2. Otherwise
+        # a forward zero-page-sized operand can assemble as ZP in pass 1 and as
+        # ABS in pass 2, shifting every later label by one byte.
+        self.uses_label = True
         if value < 0:
             if self.pass2:
                 self.operand_undefined = True
                 self.fail(f"undefined label '{term}'")
             return 0
-        self.uses_label = True
         return value
 
     def dec_value(self, text: str) -> i64:
@@ -778,7 +936,7 @@ class Assembler:
         name = self.strip_quotes(string.strip(args))
         if len(name) == 0:
             return False
-        return self.find_label(name) >= 0
+        return self.has_pass_symbol(name)
 
     def else_condition(self) -> void:
         if self.cond_depth == 0:
@@ -868,30 +1026,113 @@ class Assembler:
 
     # --- files -------------------------------------------------------------
 
+    def resolve_source_path(self, requested: str) -> str:
+        if len(requested) == 0:
+            return ""
+        if path.is_abs(requested):
+            return requested
+        if len(self.base_dir) == 0:
+            return requested
+        return path.join(self.base_dir, requested)
+
+    # Collapse path separators, duplicate slashes, and ./ / .. segments.
+    def normalize_path(self, value: str) -> str:
+        separator = bytes.to_str(bytes.from_hex("5C"))
+        text = string.replace(value, separator, "/")
+        prefix = ""
+        if len(text) >= 2 and text[1] == ":":
+            prefix = text[:2]
+            text = text[2:]
+            while string.starts_with(text, "/"):
+                text = text[1:]
+            prefix = prefix + "/"
+        elif string.starts_with(text, "/"):
+            prefix = "/"
+            while string.starts_with(text, "/"):
+                text = text[1:]
+        parts = string.split(text, "/")
+        result = ""
+        i = 0
+        while i < i32(len(parts)):
+            part = parts[i]
+            if len(part) == 0 or part == ".":
+                pass
+            elif part == "..":
+                if len(result) == 0 or result == ".." or string.ends_with(result, "/.."):
+                    if len(result) == 0:
+                        result = ".."
+                    else:
+                        result = result + "/.."
+                else:
+                    cut = len(result) - 1
+                    while cut >= 0 and result[cut] != "/":
+                        cut -= 1
+                    if cut < 0:
+                        result = ""
+                    else:
+                        result = result[:cut]
+            else:
+                if len(result) == 0:
+                    result = part
+                else:
+                    result = result + "/" + part
+            i += 1
+        return prefix + result
+
+    # Prefer paths relative to the including file, then fall back to the
+    # process working directory, matching common assembler include search.
+    def find_source_file(self, requested: str) -> str:
+        candidate = self.normalize_path(self.resolve_source_path(requested))
+        if len(candidate) > 0 and fs.is_file(candidate):
+            return candidate
+        fallback = self.normalize_path(requested)
+        if len(fallback) > 0 and fs.is_file(fallback):
+            return fallback
+        return ""
+
     def include_file(self, args: str) -> void:
-        path = self.strip_quotes(args)
-        if len(path) == 0:
+        requested = self.strip_quotes(args)
+        if len(requested) == 0:
             self.fail(".include needs a file name")
             return
-        text = fs.read_text(path)
-        if len(text) == 0:
-            self.fail(f"cannot read include file '{path}'")
+        resolved = self.find_source_file(requested)
+        if len(resolved) == 0:
+            self.fail(f"cannot read include file '{requested}'")
             return
+        marker = resolved + newline()
+        if string.find(self.include_stack, marker) >= 0:
+            self.fail(f"recursive include of '{requested}'")
+            return
+        text = fs.read_text(resolved)
+        previous_dir = self.base_dir
+        previous_line = self.line_no
+        previous_file = self.current_file
+        self.base_dir = self.normalize_path(path.dirname(resolved))
+        if len(self.base_dir) == 0:
+            self.base_dir = "."
+        self.current_file = resolved
+        self.include_stack = self.include_stack + marker
+        self.line_no = 0
         lines = string.split(text, newline())
         i = 0
         while i < i32(len(lines)):
             self.line(lines[i])
             i += 1
+        self.include_stack = self.include_stack[:len(self.include_stack) - len(marker)]
+        self.current_file = previous_file
+        self.base_dir = previous_dir
+        self.line_no = previous_line
 
     def incbin_file(self, args: str) -> void:
-        path = self.strip_quotes(args)
-        if len(path) == 0:
+        requested = self.strip_quotes(args)
+        if len(requested) == 0:
             self.fail(".incbin needs a file name")
             return
-        text = fs.read_text(path)
-        if len(text) == 0:
-            self.fail(f"cannot read binary file '{path}'")
+        resolved = self.find_source_file(requested)
+        if len(resolved) == 0:
+            self.fail(f"cannot read binary file '{requested}'")
             return
+        text = fs.read_text(resolved)
         image = bytes.from_str(text)
         i = 0
         while i < i32(len(image)):
@@ -1182,8 +1423,8 @@ class Assembler:
         return opcode_of(name + ":" + mode) >= 0
 
 
-def assemble(source: str, origin: i64) -> Program:
-    tool = Assembler(origin)
+def assemble(source: str, origin: i64, source_path: str = "") -> Program:
+    tool = Assembler(origin, source_path)
     tool.run(source)
     tool.check_exports()
     size = tool.highest - origin

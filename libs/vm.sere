@@ -49,9 +49,11 @@ class VM:
 
     @private memory: bytes.Buffer
     @private _is_running: bool
+    @private input_port: i64
 
     def __init__(self, size: i64) -> None:
         self.memory = bytes.Buffer(size)
+        self.input_port = 0
         storage_init()
         self.reset(PROGRAM_START)
 
@@ -72,15 +74,36 @@ class VM:
             self.pc = entry
 
     def read(self, address: i64) -> byte:
-        mapped = storage_read(address & 0xFFFF)
+        a = address & 0xFFFF
+        if a == 0x4016:
+            return self.input_port as byte
+        mapped = storage_read(a)
         if mapped >= 0:
             return mapped as byte
-        return self.memory[address & 0xFFFF]
+        return self.memory[a]
 
     def write(self, address: i64, value: byte) -> void:
-        if storage_write(address & 0xFFFF, value as i64) == 1:
+        a = address & 0xFFFF
+        if a == 0x4016:
+            self.input_port = value as i64
             return
+        if storage_write(a, value as i64) == 1:
+            return
+        self.memory.set(a, value)
+
+    # Direct RAM access that bypasses mapped devices. The video display and
+    # clear-screen routine use this so device registers inside $4000-$7FFF do
+    # not leak into visible picture pixels.
+    def read_ram(self, address: i64) -> byte:
+        return self.memory[address & 0xFFFF]
+
+    def write_ram(self, address: i64, value: byte) -> void:
         self.memory.set(address & 0xFFFF, value)
+
+    # Host controller state published for CPU reads of $4016. Kept outside
+    # framebuffer RAM so controller values never appear as pixels.
+    def set_input(self, value: i64) -> void:
+        self.input_port = value & 0xFF
 
     def read_word_at(self, address: i64) -> i64:
         low = self.read(address) as i64
@@ -148,7 +171,9 @@ class VM:
         return (self.P | FLAG_U) as byte
 
     def set_status(self, value: byte) -> void:
-        self.P = (value as i64) | FLAG_U
+        # Bits 4 (B) and 5 (unused) are not real flags in the status register.
+        # Pulling status clears B and forces bit 5 high for consistent reads.
+        self.P = ((value as i64) & 0xEF) | FLAG_U
 
     # --- interrupts --------------------------------------------------------
     def irq(self) -> void:

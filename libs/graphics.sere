@@ -18,6 +18,9 @@ extern "C" "semu_gfx_poll"
 def gfx_poll() -> i64
 
 # Uploads eight consecutive screen bytes; `packed` is little endian.
+extern "C" "semu_gfx_clear"
+def gfx_clear() -> void
+
 extern "C" "semu_gfx_blit"
 def gfx_blit(index: i64, packed: i64) -> void
 

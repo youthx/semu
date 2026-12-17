@@ -6,6 +6,8 @@ venv/lib/
 venv/bin/
 venv/stdlib/
 
+seventhkind/*
+
 libs/native/build/
 libs/.sere-lib/
 dist/
